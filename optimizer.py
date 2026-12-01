@@ -8,7 +8,7 @@ import road
 import gurobipy as gp
 
 """
-what this does
+what this does:
 
 vehicle data + current time + current edge speeds 
                         |
@@ -43,6 +43,35 @@ def vehicle_lane_movement(vehicle: dict, intersection_id: str) -> tuple[int, int
 
 
 
+def validate_vehicle_route(vehicle: dict) -> None:
+    path = vehicle["path"]
+
+    incoming_edge = vehicle["incoming_edge"]
+
+    for index, intersection_id in enumerate(path):
+        movement_id = vehicle["movements"][intersection_id]
+
+        expected_incoming_edge = road.incoming_edge[intersection_id][
+            road.origins[movement_id]
+        ]
+
+        if incoming_edge != expected_incoming_edge:
+            raise ValueError(
+                f"Vehicle {vehicle['id']} arrives at {intersection_id} on {incoming_edge}, but movement {movement_id} requires {expected_incoming_edge}.")
+
+        if index < len(path) - 1:
+            next_intersection = path[index + 1]
+            outgoing_edge = impedance.downstream_edge(
+                intersection_id,
+                movement_id,
+            )
+
+            if road.edges[outgoing_edge][1] != next_intersection:
+                raise ValueError(
+                    f"Vehicle {vehicle['id']}: movement {movement_id} at {intersection_id} goes along {outgoing_edge}, not toward {next_intersection}.")
+
+            incoming_edge = outgoing_edge
+
 
 
 
@@ -75,6 +104,10 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
     # when there are no vehicles to schedule
     if not vehicles:
         return {}
+
+    # route validation
+    for vehicle in vehicles:
+        validate_vehicle_route(vehicle)
 
     # lane changes are not allowed anywhere along a vehicle's path.
     for vehicle in vehicles:
@@ -187,8 +220,7 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
         shared_intersections = (set(vehicle_i["path"]) & set(vehicle_k["path"]))
         #print(f"Shared intersections: {vehicle_i['id']} and {vehicle_k['id']}, {sorted(shared_intersections)}")
 
-        # Vehicles on the same incoming edge and physical lane
-        # must preserve their order.
+        # Vehicles on the same incoming edge and physical lane must preserve their order.
         next_i = vehicle_i["path"][0]
         next_k = vehicle_k["path"][0]
 
@@ -196,6 +228,7 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
         same_next_intersection = next_i == next_k
         same_incoming_lane = (vehicle_i["lanes"][next_i] == vehicle_k["lanes"][next_k])
 
+        # identifies the leader-follower for a pair of vehicles
         if (same_incoming_edge and same_next_intersection and same_incoming_lane):
 
             distance_i = vehicle_i["distance_to_next"]
@@ -263,6 +296,7 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
         # find directed links both vehicles will travel along
         shared_links = links_i & links_k
 
+        # this is where the binary variables are fixed to preserve the order
         # require the same vehicle order at both ends of the shared link; prevents the scheduled order from reversing along that link
         for start_intersection, end_intersection in sorted(shared_links):
             lane_i = vehicle_i["lanes"][start_intersection]
@@ -332,33 +366,31 @@ if __name__ == "__main__":
     impedances = impedance.update_lane_impedances(edge_lane_speeds)
 
     vehicles = [
-        # I1 from West: leader at 20 m, follower at 40 m.
         {
             "id": 0,
             "path": ["I1", "I2"],
-            "movements": {"I1": 0, "I2": 0},
+            "movements": {"I1": 4, "I2": 0},
             "lanes": {"I1": 0, "I2": 0},
             "distance_to_next": 20.0,
-            "incoming_edge": "E0E",
+            "incoming_edge": "E1S",
             "frozen": {}
         },
         {
             "id": 1,
             "path": ["I1", "I2"],
-            "movements": {"I1": 0, "I2": 0},
-            "lanes": {"I1": 1, "I2": 1},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E0E",
+            "movements": {"I1": 4, "I2": 0},
+            "lanes": {"I1": 0, "I2": 0},
+            "distance_to_next": 50.0,
+            "incoming_edge": "E1S",
             "frozen": {}
         },
 
-        # I1 from North: leader at 20 m, follower at 40 m.
         {
             "id": 2,
             "path": ["I1", "I4"],
             "movements": {"I1": 3, "I4": 3},
             "lanes": {"I1": 0, "I4": 0},
-            "distance_to_next": 20.0,
+            "distance_to_next": 80.0,
             "incoming_edge": "E1S",
             "frozen": {}
         },
@@ -366,462 +398,91 @@ if __name__ == "__main__":
             "id": 3,
             "path": ["I1", "I4"],
             "movements": {"I1": 3, "I4": 3},
-            "lanes": {"I1": 1, "I4": 1},
-            "distance_to_next": 20.0,
+            "lanes": {"I1": 0, "I4": 0},
+            "distance_to_next": 110.0,
             "incoming_edge": "E1S",
             "frozen": {}
         },
-
-        {
-            "id": 48,
-            "path": ["I1"],
-            "movements": {"I1":6},
-            "lanes": {"I1": 0},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E8W",
-            "frozen": {}
-        },
-        {
-            "id": 49,
-            "path": ["I1"],
-            "movements": {"I1":6},
-            "lanes": {"I1": 1},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E8W",
-            "frozen": {}
-        },
-        {
-            "id": 50,
-            "path": ["I1"],
-            "movements": {"I1": 9},
-            "lanes": {"I1": 0},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E11N",
-            "frozen": {}
-        },
-        {
-            "id": 51,
-            "path": ["I1"],
-            "movements": {"I1": 9},
-            "lanes": {"I1": 1},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E11N",
-            "frozen": {}
-        },
-
-        # I2 from North: leader at 20 m, follower at 40 m.
         {
             "id": 4,
-            "path": ["I2", "I3"],
-            "movements": {"I2": 3, "I3": 3},
-            "lanes": {"I2": 0, "I3": 0},
+            "path": ["I1", "I2"],
+            "movements": {"I1": 0, "I2": 0},
+            "lanes": {"I1": 0, "I2": 0},
             "distance_to_next": 20.0,
-            "incoming_edge": "E2S",
-            "frozen": {}
-        },
-        {
-            "id": 5,
-            "path": ["I2", "I3"],
-            "movements": {"I2": 3, "I3": 3},
-            "lanes": {"I2": 1, "I3": 1},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E2S",
+            "incoming_edge": "E0E",
             "frozen": {}
         },
 
-        # I2 from East: leader at 20 m, follower at 40 m.
+{
+            "id": 5,
+            "path": ["I1", "I2"],
+            "movements": {"I1": 0, "I2": 0},
+            "lanes": {"I1": 0, "I2": 0},
+            "distance_to_next": 50.0,
+            "incoming_edge": "E0E",
+            "frozen": {}
+        },
+
+
         {
             "id": 6,
-            "path": ["I2", "I1"],
-            "movements": {"I2": 6, "I1": 6},
-            "lanes": {"I2": 0, "I1": 0},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E3W",
+            "path": ["I1", "I4"],
+            "movements": {"I1": 11, "I4": 3},
+            "lanes": {"I1": 0, "I4": 0},
+            "distance_to_next": 80.0,
+            "incoming_edge": "E0E",
             "frozen": {}
         },
         {
             "id": 7,
-            "path": ["I2", "I1"],
-            "movements": {"I2": 6, "I1": 6},
-            "lanes": {"I2": 1, "I1": 1},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E3W",
+            "path": ["I1", "I4"],
+            "movements": {"I1": 11, "I4": 3},
+            "lanes": {"I1": 0, "I4": 0},
+            "distance_to_next": 110.0,
+            "incoming_edge": "E0E",
             "frozen": {}
         },
-
-        # I3 from East: leader at 20 m, follower at 40 m.
         {
             "id": 8,
-            "path": ["I3", "I4"],
-            "movements": {"I3": 6, "I4": 6},
-            "lanes": {"I3": 0, "I4": 0},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E4W",
-            "frozen": {}
-        },
-        {
-            "id": 9,
-            "path": ["I3", "I4"],
-            "movements": {"I3": 6, "I4": 6},
-            "lanes": {"I3": 1, "I4": 1},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E4W",
-            "frozen": {}
-        },
-
-        # I3 from South: leader at 20 m, follower at 40 m.
-        {
-            "id": 10,
-            "path": ["I3", "I2"],
-            "movements": {"I3": 9, "I2": 9},
-            "lanes": {"I3": 0, "I2": 0},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E5N",
-            "frozen": {}
-        },
-        {
-            "id": 11,
-            "path": ["I3", "I2"],
-            "movements": {"I3": 9, "I2": 9},
-            "lanes": {"I3": 1, "I2": 1},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E5N",
-            "frozen": {}
-        },
-
-        # I4 from South: leader at 20 m, follower at 40 m.
-        {
-            "id": 12,
-            "path": ["I4", "I1"],
-            "movements": {"I4": 9, "I1": 9},
-            "lanes": {"I4": 0, "I1": 0},
+            "path": ["I4", "I1", "I2"],
+            "movements": {"I4": 9, "I1": 8, "I2": 0},
+            "lanes": {"I4": 0, "I1": 0, "I2": 0},
             "distance_to_next": 20.0,
             "incoming_edge": "E6N",
-            "frozen": {}
-        },
-        {
-            "id": 13,
-            "path": ["I4", "I1"],
-            "movements": {"I4": 9, "I1": 9},
-            "lanes": {"I4": 1, "I1": 1},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E6N",
-            "frozen": {}
-        },
-
-        # I4 from West: leader at 20 m, follower at 40 m.
-        {
-            "id": 14,
-            "path": ["I4", "I3"],
-            "movements": {"I4": 0, "I3": 0},
-            "lanes": {"I4": 0, "I3": 0},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E7E",
-            "frozen": {}
-        },
-        {
-            "id": 15,
-            "path": ["I4", "I3"],
-            "movements": {"I4": 0, "I3": 0},
-            "lanes": {"I4": 1, "I3": 1},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E7E",
-            "frozen": {}
-        },
-
-        # Second vehicle in each lane: same through routes as vehicles 0-15.
-        {
-            "id": 16,
-            "path": ["I1", "I2"],
-            "movements": {"I1": 0, "I2": 0},
-            "lanes": {"I1": 0, "I2": 0},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E0E",
-            "frozen": {}
-        },
-        {
-            "id": 17,
-            "path": ["I1", "I2"],
-            "movements": {"I1": 0, "I2": 0},
-            "lanes": {"I1": 1, "I2": 1},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E0E",
-            "frozen": {}
-        },
-        {
-            "id": 18,
-            "path": ["I1", "I4"],
-            "movements": {"I1": 3, "I4": 3},
-            "lanes": {"I1": 0, "I4": 0},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E1S",
-            "frozen": {}
-        },
-        {
-            "id": 19,
-            "path": ["I1", "I4"],
-            "movements": {"I1": 3, "I4": 3},
-            "lanes": {"I1": 1, "I4": 1},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E1S",
-            "frozen": {}
-        },
-        {
-            "id": 20,
-            "path": ["I2", "I3"],
-            "movements": {"I2": 3, "I3": 3},
-            "lanes": {"I2": 0, "I3": 0},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E2S",
-            "frozen": {}
-        },
-        {
-            "id": 21,
-            "path": ["I2", "I3"],
-            "movements": {"I2": 3, "I3": 3},
-            "lanes": {"I2": 1, "I3": 1},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E2S",
-            "frozen": {}
-        },
-        {
-            "id": 22,
-            "path": ["I2", "I1"],
-            "movements": {"I2": 6, "I1": 6},
-            "lanes": {"I2": 0, "I1": 0},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E3W",
-            "frozen": {}
-        },
-        {
-            "id": 23,
-            "path": ["I2", "I1"],
-            "movements": {"I2": 6, "I1": 6},
-            "lanes": {"I2": 1, "I1": 1},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E3W",
-            "frozen": {}
-        },
-        {
-            "id": 24,
-            "path": ["I3", "I4"],
-            "movements": {"I3": 6, "I4": 6},
-            "lanes": {"I3": 0, "I4": 0},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E4W",
-            "frozen": {}
-        },
-        {
-            "id": 25,
-            "path": ["I3", "I4"],
-            "movements": {"I3": 6, "I4": 6},
-            "lanes": {"I3": 1, "I4": 1},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E4W",
-            "frozen": {}
-        },
-        {
-            "id": 26,
-            "path": ["I3", "I2"],
-            "movements": {"I3": 9, "I2": 9},
-            "lanes": {"I3": 0, "I2": 0},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E5N",
-            "frozen": {}
-        },
-        {
-            "id": 27,
-            "path": ["I3", "I2"],
-            "movements": {"I3": 9, "I2": 9},
-            "lanes": {"I3": 1, "I2": 1},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E5N",
-            "frozen": {}
-        },
-        {
-            "id": 28,
-            "path": ["I4", "I1"],
-            "movements": {"I4": 9, "I1": 9},
-            "lanes": {"I4": 0, "I1": 0},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E6N",
-            "frozen": {}
-        },
-        {
-            "id": 29,
-            "path": ["I4", "I1"],
-            "movements": {"I4": 9, "I1": 9},
-            "lanes": {"I4": 1, "I1": 1},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E6N",
-            "frozen": {}
-        },
-        {
-            "id": 30,
-            "path": ["I4", "I3"],
-            "movements": {"I4": 0, "I3": 0},
-            "lanes": {"I4": 0, "I3": 0},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E7E",
-            "frozen": {}
-        },
-        {
-            "id": 31,
-            "path": ["I4", "I3"],
-            "movements": {"I4": 0, "I3": 0},
-            "lanes": {"I4": 1, "I3": 1},
-            "distance_to_next": 40.0,
-            "incoming_edge": "E7E",
-            "frozen": {}
-        },
-        # Third vehicle in each lane: same through routes, 100 m from its next intersection.
-        {
-            "id": 32,
-            "path": ["I1", "I2"],
-            "movements": {"I1": 0, "I2": 0},
-            "lanes": {"I1": 0, "I2": 0},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E0E",
-            "frozen": {}
-        },
-        {
-            "id": 33,
-            "path": ["I1", "I2"],
-            "movements": {"I1": 0, "I2": 0},
-            "lanes": {"I1": 1, "I2": 1},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E0E",
-            "frozen": {}
-        },
-        {
-            "id": 34,
-            "path": ["I1", "I4"],
-            "movements": {"I1": 3, "I4": 3},
-            "lanes": {"I1": 0, "I4": 0},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E1S",
-            "frozen": {}
-        },
-        {
-            "id": 35,
-            "path": ["I1", "I4"],
-            "movements": {"I1": 3, "I4": 3},
-            "lanes": {"I1": 1, "I4": 1},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E1S",
-            "frozen": {}
-        },
-        {
-            "id": 36,
-            "path": ["I2", "I3"],
-            "movements": {"I2": 3, "I3": 3},
-            "lanes": {"I2": 0, "I3": 0},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E2S",
-            "frozen": {}
-        },
-        {
-            "id": 37,
-            "path": ["I2", "I3"],
-            "movements": {"I2": 3, "I3": 3},
-            "lanes": {"I2": 1, "I3": 1},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E2S",
-            "frozen": {}
-        },
-        {
-            "id": 38,
-            "path": ["I2", "I1"],
-            "movements": {"I2": 6, "I1": 6},
-            "lanes": {"I2": 0, "I1": 0},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E3W",
-            "frozen": {}
-        },
-        {
-            "id": 39,
-            "path": ["I2", "I1"],
-            "movements": {"I2": 6, "I1": 6},
-            "lanes": {"I2": 1, "I1": 1},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E3W",
-            "frozen": {}
-        },
-        {
-            "id": 40,
-            "path": ["I3", "I4"],
-            "movements": {"I3": 6, "I4": 6},
-            "lanes": {"I3": 0, "I4": 0},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E4W",
-            "frozen": {}
-        },
-        {
-            "id": 41,
-            "path": ["I3", "I4"],
-            "movements": {"I3": 6, "I4": 6},
-            "lanes": {"I3": 1, "I4": 1},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E4W",
-            "frozen": {}
-        },
-        {
-            "id": 42,
-            "path": ["I3", "I2"],
-            "movements": {"I3": 9, "I2": 9},
-            "lanes": {"I3": 0, "I2": 0},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E5N",
-            "frozen": {}
-        },
-        {
-            "id": 43,
-            "path": ["I3", "I2"],
-            "movements": {"I3": 9, "I2": 9},
-            "lanes": {"I3": 1, "I2": 1},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E5N",
-            "frozen": {}
-        },
-        {
-            "id": 44,
-            "path": ["I4", "I1"],
-            "movements": {"I4": 9, "I1": 9},
-            "lanes": {"I4": 0, "I1": 0},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E6N",
-            "frozen": {}
-        },
-        {
-            "id": 45,
-            "path": ["I4", "I1"],
-            "movements": {"I4": 9, "I1": 9},
-            "lanes": {"I4": 1, "I1": 1},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E6N",
-            "frozen": {}
-        },
-        {
-            "id": 46,
-            "path": ["I4", "I3"],
-            "movements": {"I4": 0, "I3": 0},
-            "lanes": {"I4": 0, "I3": 0},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E7E",
-            "frozen": {}
-        },
-        {
-            "id": 47,
-            "path": ["I4", "I3"],
-            "movements": {"I4": 0, "I3": 0},
-            "lanes": {"I4": 1, "I3": 1},
-            "distance_to_next": 100.0,
-            "incoming_edge": "E7E",
             "frozen": {}
         },
     ]
 
-    vehicles = vehicles[:9]
+    #vehicles = vehicles[:6]
+
+    """
+    first_id = 0
+    second_id = 2
+    intersection_id = "I1"
+
+    vehicles_by_id = {vehicle["id"]: vehicle for vehicle in vehicles}
+
+    first_vehicle = vehicles_by_id[first_id]
+    second_vehicle = vehicles_by_id[second_id]
+
+    if intersection_id not in first_vehicle["path"]:
+        raise ValueError(f"Vehicle {first_id} does not visit {intersection_id}")
+
+    if intersection_id not in second_vehicle["path"]:
+        raise ValueError(f"Vehicle {second_id} does not visit {intersection_id}")
+
+    first_lane_movement = vehicle_lane_movement(first_vehicle, intersection_id)
+    second_lane_movement = vehicle_lane_movement(second_vehicle, intersection_id)
+
+    gap_first_second = impedances[intersection_id][first_lane_movement][second_lane_movement]
+    gap_second_first = impedances[intersection_id][second_lane_movement][first_lane_movement]
+
+    print(f"\nAt {intersection_id}:")
+    print(f"Vehicle {first_id}: {first_lane_movement}")
+    print(f"Vehicle {second_id}: {second_lane_movement}")
+    print(f"Vehicle {first_id} followed by vehicle {second_id}: {gap_first_second:.3f} s")
+    print(f"Vehicle {second_id} followed by vehicle {first_id}: {gap_second_first:.3f} s")
+    """
 
     schedule = schedule_arrivals(vehicles=vehicles, t_now=0.0, edge_lane_speeds=edge_lane_speeds)
 
