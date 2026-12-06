@@ -1,23 +1,23 @@
 """Lane-aware impedance calculations for
 
 A lane movement is represented as
-``(movement_id, incoming_lane, outgoing_lane)``. The earlier movement-only
-impedance helpers were removed after the project was converted to two lanes.
+``(movement_id, incoming_lane, outgoing_lane)``. 
 """
 
 import settings
 import road
 
 
+# will help identify opposite approaches
 _origin = {"N": 0, "E": 1, "S": 2, "W": 3}
 
+# when vehicles come from different approaches and join the sameoutgoing lane
 _MERGE_GROUP = {
     frozenset(("T", "L")): "merge_TL",
     frozenset(("T", "R")): "merge_TR",
     frozenset(("L", "R")): "merge_LR",
 }
-
-
+#vehicles come from same approach in different lanes and their paths cross inside the intersection
 _SAME_APPROACH_CROSS = {
     frozenset((("R", 1), ("T", 0))),
     frozenset((("R", 1), ("L", 0))),
@@ -57,7 +57,7 @@ def _speed(v: float) -> float:
 
 """
 classifies the interaction between two vehicles
-currently this only classifies through movements, same lane approach and no conflicts.
+
 expected input type (0,0,0) = (movement code, first vehicle lane, second vehicle lane)
 """
 def lane_group(first: tuple[int, int, int], second: tuple[int, int, int]) -> str:
@@ -66,7 +66,7 @@ def lane_group(first: tuple[int, int, int], second: tuple[int, int, int]) -> str
         raise ValueError(f"Inactive lane movement: {first}")
     if second not in road.lane_movements:
         raise ValueError(f"Inactive lane movement: {second}")
-
+    # unpacks both tuples and look up each vehicle's approach, destination, and turn type
     first_movement, first_in_lane, first_out_lane = first
     second_movement, second_in_lane, second_out_lane = second
 
@@ -78,8 +78,8 @@ def lane_group(first: tuple[int, int, int], second: tuple[int, int, int]) -> str
 
     first_turn = road.turns[first_movement]
     second_turn = road.turns[second_movement]
-    turn_pair = frozenset((first_turn, second_turn))
-
+    turn_pair = frozenset((first_turn, second_turn)) # collect two turn types
+    # checks to see if two vehicles arrive from the same lane and same link
     if first_origin == second_origin:
         if first_in_lane == second_in_lane:
             return "same_lane_approach"
@@ -90,7 +90,7 @@ def lane_group(first: tuple[int, int, int], second: tuple[int, int, int]) -> str
             return "same_approach_cross"
 
         return "no"
-
+    # classifies merges from different approaches
     if first_destination == second_destination:
         if first_out_lane == second_out_lane:
             return _MERGE_GROUP[turn_pair]
@@ -267,7 +267,7 @@ def default_edge_lane_speeds() -> dict[tuple[str, int], float]:
             for lane_id in road.edge_lanes[edge_id]:
                 edge_lane_speeds[(edge_id, lane_id)] = settings.v_f
 
-    # temporary lane-specific test values.
+    # temporary lane-specific test values for edge speeds.
     test_v_down = {
         ("E8E", 0): settings.v_f,
         ("E8E", 1): settings.v_f,
@@ -294,7 +294,7 @@ def update_lane_impedances(edge_lane_speeds: dict[tuple[str, int], float]) -> di
     for intersection_id in road.intersections:
         speeds = network_speeds[intersection_id]
         impedances[intersection_id] = {}
-
+        # loops over everyordered pair of lane movements
         for first in road.lane_movements:
             impedances[intersection_id][first] = {}
 
@@ -309,7 +309,7 @@ def update_lane_impedances(edge_lane_speeds: dict[tuple[str, int], float]) -> di
 
                     gap += settings.arrival_buffer[intersection_id][second_approach][second_in_lane]
                     gap += settings.departure_buffer[intersection_id][exit_direction][second_out_lane]
-
+                # stores impedance values as [intersection id][(movement,enter link, exit link)][(movement, enter link, exit link)]
                 impedances[intersection_id][first][second] = gap
 
     return impedances
@@ -360,7 +360,7 @@ if __name__ == "__main__":
             lane_impedances[intersection_id][first][second],
         )
 
-    for intersection_id in []:
+    for intersection_id in ["I1", "I2", "I3", "I4"]:
         print(f"\nImpedance matrix for {intersection_id}")
         print("Rows: first lane movement; columns: second lane movement")
 

@@ -508,36 +508,31 @@ if __name__ == "__main__":
 
     #vehicles = vehicles[:6]
 
-    """
-    first_id = 0
-    second_id = 2
-    intersection_id = "I1"
-
+    """calculates impedance values for a pair of vehicles at a given intersection
+    
+    first_id, second_id = 0, 4
     vehicles_by_id = {vehicle["id"]: vehicle for vehicle in vehicles}
-
     first_vehicle = vehicles_by_id[first_id]
     second_vehicle = vehicles_by_id[second_id]
 
-    if intersection_id not in first_vehicle["path"]:
-        raise ValueError(f"Vehicle {first_id} does not visit {intersection_id}")
+    for intersection_id in first_vehicle["path"]:
+        if intersection_id not in second_vehicle["path"]:
+            continue
 
-    if intersection_id not in second_vehicle["path"]:
-        raise ValueError(f"Vehicle {second_id} does not visit {intersection_id}")
+        first = vehicle_lane_movement(first_vehicle, intersection_id)
+        second = vehicle_lane_movement(second_vehicle, intersection_id)
 
-    first_lane_movement = vehicle_lane_movement(first_vehicle, intersection_id)
-    second_lane_movement = vehicle_lane_movement(second_vehicle, intersection_id)
+        gap_first_second = impedances[intersection_id][first][second]
+        gap_second_first = impedances[intersection_id][second][first]
 
-    gap_first_second = impedances[intersection_id][first_lane_movement][second_lane_movement]
-    gap_second_first = impedances[intersection_id][second_lane_movement][first_lane_movement]
-
-    print(f"\nAt {intersection_id}:")
-    print(f"Vehicle {first_id}: {first_lane_movement}")
-    print(f"Vehicle {second_id}: {second_lane_movement}")
-    print(f"Vehicle {first_id} followed by vehicle {second_id}: {gap_first_second:.3f} s")
-    print(f"Vehicle {second_id} followed by vehicle {first_id}: {gap_second_first:.3f} s")
+        print(f"\nAt {intersection_id}:")
+        print(f"Vehicle {first_id} before {second_id}: {gap_first_second:.3f} s")
+        print(f"Vehicle {second_id} before {first_id}: {gap_second_first:.3f} s")
     """
 
     schedule = schedule_arrivals(vehicles=vehicles, t_now=0.0, edge_lane_speeds=edge_lane_speeds)
+
+    print()
 
     for vehicle_id, arrivals in schedule.items():
         displayed_arrivals = {intersection_id: round(arrival_time, 2) for intersection_id, arrival_time in arrivals.items()}
