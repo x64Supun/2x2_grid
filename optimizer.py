@@ -415,96 +415,15 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
     
 
 if __name__ == "__main__":
+    from dataclasses import asdict
+
+    from vehicles import build_test_scenario
+
     edge_lane_speeds = impedance.default_edge_lane_speeds()
     impedances = impedance.update_lane_impedances(edge_lane_speeds)
 
-    vehicles = [
-        {
-            "id": 0,
-            "path": ["I1", "I2"],
-            "movements": {"I1": 4, "I2": 0},
-            "lanes": {"I1": 0, "I2": 0},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E1S",
-            "frozen": {}
-        },
-        {
-            "id": 1,
-            "path": ["I1", "I2"],
-            "movements": {"I1": 4, "I2": 0},
-            "lanes": {"I1": 0, "I2": 0},
-            "distance_to_next": 50.0,
-            "incoming_edge": "E1S",
-            "frozen": {}
-        },
-
-        {
-            "id": 2,
-            "path": ["I1", "I4"],
-            "movements": {"I1": 3, "I4": 3},
-            "lanes": {"I1": 0, "I4": 0},
-            "distance_to_next": 80.0,
-            "incoming_edge": "E1S",
-            "frozen": {}
-        },
-        {
-            "id": 3,
-            "path": ["I1", "I4"],
-            "movements": {"I1": 3, "I4": 3},
-            "lanes": {"I1": 0, "I4": 0},
-            "distance_to_next": 110.0,
-            "incoming_edge": "E1S",
-            "frozen": {}
-        },
-        {
-            "id": 4,
-            "path": ["I1", "I2"],
-            "movements": {"I1": 0, "I2": 0},
-            "lanes": {"I1": 0, "I2": 0},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E0E",
-            "frozen": {}
-        },
-
-{
-            "id": 5,
-            "path": ["I1", "I2"],
-            "movements": {"I1": 0, "I2": 0},
-            "lanes": {"I1": 0, "I2": 0},
-            "distance_to_next": 50.0,
-            "incoming_edge": "E0E",
-            "frozen": {}
-        },
-
-
-        {
-            "id": 6,
-            "path": ["I1", "I4"],
-            "movements": {"I1": 11, "I4": 3},
-            "lanes": {"I1": 0, "I4": 0},
-            "distance_to_next": 80.0,
-            "incoming_edge": "E0E",
-            "frozen": {}
-        },
-        {
-            "id": 7,
-            "path": ["I1", "I4"],
-            "movements": {"I1": 11, "I4": 3},
-            "lanes": {"I1": 0, "I4": 0},
-            "distance_to_next": 110.0,
-            "incoming_edge": "E0E",
-            "frozen": {}
-        },
-        {
-            "id": 8,
-            "path": ["I4", "I1", "I2"],
-            "movements": {"I4": 9, "I1": 8, "I2": 0},
-            "lanes": {"I4": 0, "I1": 0, "I2": 0},
-            "distance_to_next": 20.0,
-            "incoming_edge": "E6N",
-            "frozen": {}
-        },
-    ]
+    scenario = build_test_scenario()
+    vehicles = [asdict(vehicle) for vehicle in scenario.vehicles]
 
     #vehicles = vehicles[:6]
 

@@ -360,7 +360,7 @@ if __name__ == "__main__":
             lane_impedances[intersection_id][first][second],
         )
 
-    for intersection_id in ["I1", "I2", "I3", "I4"]:
+    for intersection_id in road.intersections:
         print(f"\nImpedance matrix for {intersection_id}")
         print("Rows: first lane movement; columns: second lane movement")
 
