@@ -1,162 +1,111 @@
 import settings
 
-"""
-This will be a 2x2 symmetric road network. There are four intersections, connected in a grid manner; no diagonal connections.
-"""
+# 3x3 layout. I1 is the northwest intersection.
+# I1 -- I2 -- I5
+# I4 -- I3 -- I6
+# I7 -- I8 -- I9
+intersection_positions = {
+    "I1": (0, 0),
+    "I2": (1, 0),
+    "I3": (1, -1),
+    "I4": (0, -1),
+    "I5": (2, 0),
+    "I6": (2, -1),
+    "I7": (0, -2),
+    "I8": (1, -2),
+    "I9": (2, -2),
+}
+intersections = tuple(intersection_positions)
 
+opposite_direction = {"N": "S", "E": "W", "S": "N", "W": "E"}
+direction_offsets = {"N": (0, 1), "E": (1, 0), "S": (0, -1), "W": (-1, 0)}
 
-# intersections are placed in a 2x2 grid. I1 at top left, I2 at top right, I3 at bottom right and I4 at bottom left.
+# Boundary nodes are the entry and exit points for the grid.
+boundary_approaches = {
+    "J0": ("I1", "W"),
+    "J1": ("I1", "N"),
+    "J2": ("I2", "N"),
+    "J3": ("I5", "E"),
+    "J4": ("I6", "E"),
+    "J5": ("I8", "S"),
+    "J6": ("I7", "S"),
+    "J7": ("I4", "W"),
+    "J8": ("I5", "N"),
+    "J9": ("I9", "E"),
+    "J10": ("I9", "S"),
+    "J11": ("I7", "W"),
+}
+ring = tuple(boundary_approaches)
 
-intersections = ("I1", "I2", "I3", "I4")
-
-"""
-Jx denote the starting points of junctions connected to intesections.
-J0 to I1 from West
-J1 to I1 from North
-J2 to I2 from North
-J3 to I2 from East
-J4 to I3 from East
-J5 to I3 from South
-J6 to I4 from South
-J7 to I4 from West
-"""
-
-ring = ("J0", "J1", "J2", "J3", "J4", "J5", "J6", "J7")
-
-# absolute positions of intersection center points and nodes
 nodes = {
-    "I1": (0.0, 0.0),
-    "I2": (settings.spacing, 0.0),
-    "I3": (settings.spacing, -settings.spacing),
-    "I4": (0.0, -settings.spacing),
-    "J0": (-settings.stub, 0.0),
-    "J1": (0.0, settings.stub),
-    "J2": (settings.spacing, settings.stub),
-    "J3": (settings.spacing + settings.stub, 0.0),
-    "J4": (settings.spacing + settings.stub, -settings.spacing),
-    "J5": (settings.spacing, -settings.spacing - settings.stub),
-    "J6": (0.0, -settings.spacing - settings.stub),
-    "J7": (-settings.stub, -settings.spacing)
+    node: (x * settings.spacing, y * settings.spacing)
+    for node, (x, y) in intersection_positions.items()
 }
+for boundary, (intersection, side) in boundary_approaches.items():
+    x, y = nodes[intersection]
+    dx, dy = direction_offsets[side]
+    nodes[boundary] = (x + dx * settings.stub, y + dy * settings.stub)
 
+# Segment ID, endpoints, and travel direction from the first endpoint to the second.
+# E3 through E6 extend from their original intersections to new grid intersections.
+segments = (
+    (0, "J0", "I1", "E"),
+    (1, "J1", "I1", "S"),
+    (2, "J2", "I2", "S"),
+    (3, "I5", "I2", "W"),
+    (4, "I6", "I3", "W"),
+    (5, "I8", "I3", "N"),
+    (6, "I7", "I4", "N"),
+    (7, "J7", "I4", "E"),
+    (8, "I1", "I2", "E"),
+    (9, "I3", "I2", "N"),
+    (10, "I4", "I3", "E"),
+    (11, "I4", "I1", "N"),
+    (12, "J3", "I5", "W"),
+    (13, "J4", "I6", "W"),
+    (14, "J5", "I8", "N"),
+    (15, "J6", "I7", "N"),
+    (16, "J8", "I5", "S"),
+    (17, "J9", "I9", "W"),
+    (18, "J10", "I9", "N"),
+    (19, "J11", "I7", "E"),
+    (20, "I5", "I6", "S"),
+    (21, "I6", "I9", "S"),
+    (22, "I7", "I8", "E"),
+    (23, "I8", "I9", "E"),
+)
 
-"""
-each entry represents one directed road edge.
-dictionary structure is edge_id: (starting_node, ending_node)
+edges = {}
+entry_edge = {}
+exit_edge = {}
+incoming_edge = {intersection: {} for intersection in intersections}
+outgoing_edge = {intersection: {} for intersection in intersections}
+for segment_id, start, end, heading in segments:
+    reverse_heading = opposite_direction[heading]
+    forward_id = f"E{segment_id}{heading}"
+    reverse_id = f"E{segment_id}{reverse_heading}"
+    edges[forward_id] = (start, end)
+    edges[reverse_id] = (end, start)
 
-each directed egde has two lanes:
-lane 0 = righmost/outer lane
-lane 1 = leftmost/inner lane
-"""
-edges = {
-    "E0E": ("J0", "I1"), "E0W": ("I1", "J0"),
-    "E1S": ("J1", "I1"), "E1N": ("I1", "J1"),
-    "E2S": ("J2", "I2"), "E2N": ("I2", "J2"),
-    "E3W": ("J3", "I2"), "E3E": ("I2", "J3"),
-    "E4W": ("J4", "I3"), "E4E": ("I3", "J4"),
-    "E5N": ("J5", "I3"), "E5S": ("I3", "J5"),
-    "E6N": ("J6", "I4"), "E6S": ("I4", "J6"),
-    "E7E": ("J7", "I4"), "E7W": ("I4", "J7"),
-    "E8E": ("I1", "I2"), "E8W": ("I2", "I1"),
-    "E9N": ("I3", "I2"), "E9S": ("I2", "I3"),
-    "E10E": ("I4", "I3"), "E10W": ("I3", "I4"),
-    "E11N": ("I4", "I1"), "E11S": ("I1", "I4"),
-}
+    if start in incoming_edge:
+        incoming_edge[start][heading] = reverse_id
+        outgoing_edge[start][heading] = forward_id
+    else:
+        entry_edge[start] = forward_id
+        exit_edge[start] = reverse_id
 
-"""
-from the driver's point of view, the rightmost lane in the direction of travel is lane 0, next lane is lane 1
-"""
+    if end in incoming_edge:
+        incoming_edge[end][reverse_heading] = forward_id
+        outgoing_edge[end][reverse_heading] = reverse_id
+    else:
+        entry_edge[end] = reverse_id
+        exit_edge[end] = forward_id
+
+# Lane 0 is the rightmost lane in the direction of travel.
 lane_ids = tuple(range(settings.number_of_lanes))
-
-
 right_lane = lane_ids[0]
 left_lane = lane_ids[-1]
-
-
-edge_lanes = {edge_id: lane_ids for edge_id in edges}
-
-
-
-# entry points and the connected edges
-entry_edge = {
-    "J0": "E0E",
-    "J1": "E1S",
-    "J2": "E2S",
-    "J3": "E3W",
-    "J4": "E4W",
-    "J5": "E5N",
-    "J6": "E6N",
-    "J7": "E7E",
-}
-
-# exit points and the connected edges
-exit_edge = {
-    "J0": "E0W",
-    "J1": "E1N",
-    "J2": "E2N",
-    "J3": "E3E",
-    "J4": "E4E",
-    "J5": "E5S",
-    "J6": "E6S",
-    "J7": "E7W",
-}
-
-# incoming edge from each approach at each intersection
-incoming_edge = {
-    "I1": {
-        "N": "E1S",
-        "E": "E8W",
-        "S": "E11N",
-        "W": "E0E",
-    },
-    "I2": {
-        "N": "E2S",
-        "E": "E3W",
-        "S": "E9N",
-        "W": "E8E",
-    },
-    "I3": {
-        "N": "E9S",
-        "E": "E4W",
-        "S": "E5N",
-        "W": "E10E",
-    },
-    "I4": {
-        "N": "E11S",
-        "E": "E10W",
-        "S": "E6N",
-        "W": "E7E",
-    },
-}
-
-# outbound edges at each intersection
-outgoing_edge = {
-    "I1": {
-        "N": "E1N",
-        "E": "E8E",
-        "S": "E11S",
-        "W": "E0W",
-    },
-    "I2": {
-        "N": "E2N",
-        "E": "E3E",
-        "S": "E9S",
-        "W": "E8W",
-    },
-    "I3": {
-        "N": "E9N",
-        "E": "E4E",
-        "S": "E5S",
-        "W": "E10W",
-    },
-    "I4": {
-        "N": "E11N",
-        "E": "E10E",
-        "S": "E6S",
-        "W": "E7W",
-    },
-}
-
+edge_lanes = dict.fromkeys(edges, lane_ids)
 
 
 # Movement ID -> departure side
