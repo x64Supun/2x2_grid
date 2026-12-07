@@ -6,14 +6,16 @@ from math import isfinite
 import impedance
 import road
 
-
+# returns the connecting edge between two intersection + direction matters
+# ex: _link(I8, I3) -> E5N
 def _link(start: str, end: str) -> str:
     for edge_id, (edge_start, edge_end) in road.edges.items():
         if edge_start == start and edge_end == end:
             return edge_id
     raise ValueError(f"No directed road from {start} to {end}.")
 
-
+# given a starting intersection and a destination, rturns the shortest path with the fewest links
+# ex: _shortest_path(I1, I5) -> [I1, I2, I5]
 def _shortest_path(start: str, goal: str) -> list[str]:
     queue = deque([[start]])
     seen = {start}
@@ -32,7 +34,7 @@ def _shortest_path(start: str, goal: str) -> list[str]:
 
 
 @dataclass
-class Vehicle:
+class Vehicle: # defines what information a vehicle has (attributes of vehicle)
     id: int
     path: list[str]
     movements: dict[str, int]
@@ -54,8 +56,7 @@ class Vehicle:
             raise ValueError("distance_to_next cannot be negative.")
 
         if self.initial_speed is not None and (
-            not isfinite(self.initial_speed) or self.initial_speed < 0.0
-        ):
+            not isfinite(self.initial_speed) or self.initial_speed < 0.0):
             raise ValueError("initial_speed must be finite and non-negative.")
 
         # every intersection i the path needs a movement and a lane
@@ -79,7 +80,7 @@ class Vehicle:
             if intersection_id not in self.path:
                 raise ValueError(f"frozen time for {intersection_id} is not in vehicle {self.id}'s path.")
 
-    @classmethod
+    @classmethod #asks vehicle class to create a vehicle with the given info, needs starting vertex names
     def from_trip(
         cls,
         id: int,
@@ -90,9 +91,9 @@ class Vehicle:
         path: list[str] | None = None,
         *,
         frozen: dict[str, float] | None = None,
-        initial_speed: float | None = None,
-    ) -> "Vehicle":
-        """Build a boundary-to-boundary vehicle, with an optional custom path."""
+        initial_speed: float | None = None,) -> "Vehicle":
+
+        """build a boundary-to-boundary vehicle, with an optional custom path."""
         incoming_edge = road.entry_edge[entry]
         exit_edge = road.exit_edge[exit]
         start = road.edges[incoming_edge][1]
@@ -105,11 +106,9 @@ class Vehicle:
         edges = [incoming_edge]
         edges.extend(_link(current, following) for current, following in zip(path, path[1:]))
         edges.append(exit_edge)
-        return cls.from_edges(
-            id, edges, lane, distance_to_next, frozen=frozen, initial_speed=initial_speed,
-        )
+        return cls.from_edges(id, edges, lane, distance_to_next, frozen=frozen, initial_speed=initial_speed)
 
-    @classmethod
+    @classmethod #asks vehicle class to create a vehicle with the given info, needs travelling edge names
     def from_edges(
         cls,
         id: int,
@@ -118,9 +117,9 @@ class Vehicle:
         distance_to_next: float,
         *,
         frozen: dict[str, float] | None = None,
-        initial_speed: float | None = None,
-    ) -> "Vehicle":
-        """Build a vehicle from its current edge and each subsequent outgoing edge."""
+        initial_speed: float | None = None,) -> "Vehicle":
+
+        """build a vehicle from its current edge and each subsequent outgoing edge."""
         if len(edges) < 2:
             raise ValueError("Specify the current edge and at least one outgoing edge.")
         if lane not in road.lane_ids:
@@ -147,7 +146,7 @@ class Vehicle:
         )
 
 
-@dataclass
+@dataclass # holds all the cars in one run
 class TestScenario:
     vehicles: list[Vehicle] = field(default_factory = list)
 
@@ -160,21 +159,21 @@ class TestScenario:
 
 
 def build_test_scenario() -> TestScenario:
-    """Build the nine-vehicle scenario used by the optimizer demo."""
+    """test cases"""
     scenario = TestScenario()
 
-    # Vehicle ID, directed edges, lane ID, and distance to the first stop bar (m).
+    # vehicle ID, directed edges, lane ID, and distance to the first stop bar (m).
     vehicle_entries = (
-        (0, ("E1S", "E8E", "E3E"), 0, 200.0),
-        (1, ("E1S", "E8E", "E3E"), 0, 400.0),
-        (2, ("E1S", "E11S", "E6S"), 0, 150.0),
-        (3, ("E1S", "E11S", "E6S"), 0, 350.0),
-        (4, ("E0E", "E8E", "E3E"), 0, 250.0),
-        (5, ("E0E", "E8E", "E3E"), 0, 300.0),
-        (6, ("E0E", "E11S", "E6S"), 0, 175.0),
-        (7, ("E0E", "E11S", "E6S"), 0, 220.0),
-        (8, ("E6N", "E11N", "E8E", "E3E"), 0, 80.0),
-    )
+            (0, ("E2S", "E9S", "E4E","E13E"), 0, 200.0),
+            (1, ("E14N", "E5N", "E4E", "E13E"), 0, 450.0),
+            (2, ("E7E", "E10E", "E4E", "E13E"), 0, 120.0),
+            (3, ("E17W", "E23W", "E5N", "E4E", "E13E"), 0, 305.0),
+            (4, ("E1S", "E8E", "E9S", "E4E", "E13E"), 0, 275.0),
+            (5, ("E16S", "E3W", "E9S", "E4E", "E13E"), 0, 85.0),
+            (6, ("E2S", "E9S", "E4E","E13E"), 0, 250.0),
+            (7, ("E15N", "E22E", "E5N", "E4E","E13E"), 0, 105.0),
+        )
+    
     for vehicle_id, edges, lane, distance in vehicle_entries:
         scenario.add_vehicle(Vehicle.from_edges(vehicle_id, edges, lane, distance))
 

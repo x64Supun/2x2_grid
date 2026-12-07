@@ -136,7 +136,8 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
     model = gp.Model("arrival_scheduler")
 
     T = {} # arrival times decision variable ( vehicle_id, intersection_id)
-    order = {} # binary order variable (vehicle_i_id, vehicle_k_id, interection_id)
+    order = {}  # Binary variables keyed by vehicle pair and first shared intersection.
+    intersection_order = {}  # References for reporting the order at each intersection.
 
     # creates arrival times for each vehicle at each intersection as decision variables
     for vehicle in vehicles:
@@ -218,7 +219,7 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
 
         fixed_order = {}
 
-        # find intersections that are shared by two vehicles after the firs one
+        # finds intersections that are shared by two vehicles after the firs one
         shared_intersections = (set(vehicle_i["path"]) & set(vehicle_k["path"]))
         #print(f"Shared intersections: {vehicle_i['id']} and {vehicle_k['id']}, {sorted(shared_intersections)}")
 
@@ -265,6 +266,17 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
             """
             model.addConstr(T[leader_id, intersection_id] <= T[follower_id, intersection_id], name = f"lane_order_{leader_id}_{follower_id}_{intersection_id}")
 
+        # Carry the order only along consecutive links the pair shares in the same lane.
+        order_intersection = {node: node for node in shared_intersections}
+        path_i = vehicle_i["path"]
+        path_k = vehicle_k["path"]
+        links_k = set(zip(path_k, path_k[1:]))
+        for start, end in zip(path_i, path_i[1:]):
+            if (
+                (start, end) in links_k
+                and vehicle_i["lanes"][start] == vehicle_k["lanes"][start]):
+                order_intersection[end] = order_intersection[start] # forwards the same binary to the next intersection
+
         # Add separation constraints at every intersection shared by this pair.
         for intersection_id in sorted(shared_intersections):
             lane_movement_i = vehicle_lane_movement(vehicle_i,intersection_id)
@@ -288,16 +300,14 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
             #print(f"{intersection_id}: vehicle {vehicle_i['id']} before {vehicle_k['id']} (movements {movement_i} -> {movement_k}): {gap_i_k:.6f} s")
             #print(f"{intersection_id}: vehicle {vehicle_k['id']} before {vehicle_i['id']} (movements {movement_k} -> {movement_i}): {gap_k_i:.6f} s")
 
-            # create one binary order variable for this vehicle pair at this intersection
-            order_key = (vehicle_i['id'], vehicle_k['id'], intersection_id)
-            order[order_key] = model.addVar(vtype = GRB.BINARY, name = f"order_{vehicle_i['id']}_{vehicle_k['id']}_{intersection_id}")
-
+            first_intersection = order_intersection[intersection_id]
+            order_key = (vehicle_i["id"], vehicle_k["id"], first_intersection)
+            if order_key not in order:
+                name = f"order_{vehicle_i['id']}_{vehicle_k['id']}_{first_intersection}"
+                order[order_key] = model.addVar(vtype=GRB.BINARY, name=name)
 
             i_first = order[order_key]
-
-            # retrieve the two arrival-time decision variables
-            time_i = T[vehicle_i["id"],intersection_id]
-            time_k = T[vehicle_k["id"], intersection_id]
+            intersection_order[vehicle_i["id"], vehicle_k["id"], intersection_id] = i_first
 
             """
             constraint 5: for a pair of vehicles, constraints for both candidate crossing orderes are added, so that gurobi can choose the best order
@@ -305,72 +315,6 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
             model.addConstr((i_first == 1) >> (time_k >= time_i + gap_i_k), name = f"i_first_{vehicle_i['id']}_{vehicle_k['id']}_{intersection_id}")
             model.addConstr((i_first == 0) >> (time_i >= time_k + gap_k_i), name = f"k_first_{vehicle_i['id']}_{vehicle_k['id']}_{intersection_id}")
 
-        # represent each route as directed links between consecutive intersections
-        path_i = vehicle_i["path"]
-        links_i = set(zip(path_i, path_i[1:]))
-
-        path_k = vehicle_k["path"]
-        links_k = set(zip(path_k, path_k[1:]))
-
-        # find directed links both vehicles will travel along
-        shared_links = links_i & links_k
-
-        # this is where the binary variables are fixed to preserve the order
-        # require the same vehicle order at both ends of the shared link; prevents the scheduled order from reversing along that link
-        for start_intersection, end_intersection in sorted(shared_links):
-            lane_i = vehicle_i["lanes"][start_intersection]
-            lane_k = vehicle_k["lanes"][start_intersection]
-
-            # Different-lane vehicles may pass without changing lanes.
-            if lane_i != lane_k:
-                continue
-
-
-            if (
-                start_intersection in fixed_order
-                and end_intersection in fixed_order
-            ):
-                continue
-
-            order_at_start = order[
-                vehicle_i["id"], vehicle_k["id"], start_intersection
-            ]
-
-            order_at_end = order[
-                vehicle_i["id"], vehicle_k["id"], end_intersection
-            ]
-
-            # Preserve vehicle order along a shared lane.
-            model.addConstr(
-                order_at_start == order_at_end,
-                name=(
-                    f"link_order_{vehicle_i['id']}_{vehicle_k['id']}_"
-                    f"{start_intersection}_{end_intersection}"
-                ),
-            )
-
-
-            """
-            constraint 6: preserve vehicle order along a shared lane
-            """
-            
-
-        # print(
-        #     f"Vehicles {vehicle_i['id']} and {vehicle_k['id']} "
-        #     f"share links: {shared_links}"
-        # )
-
-
-
-
-
-
-
-
-
-
-
-    
     model.setObjective(gp.quicksum(T.values()), GRB.MINIMIZE)
 
     print(f"Total number of binary decision variables created: {len(order)}")
@@ -380,9 +324,11 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
     if model.status != GRB.OPTIMAL:
         raise RuntimeError(f"No optimal solution found. Status: {model.status}")
 
+
+    # prints the binary variables created, their assigned values and what they represent
     print("\nBinary order decisions:")
 
-    for (vehicle_i_id, vehicle_k_id, intersection_id), variable in sorted(order.items()):
+    for (vehicle_i_id, vehicle_k_id, intersection_id), variable in sorted(intersection_order.items()):
         value = int(round(variable.X))
 
         if value == 1:

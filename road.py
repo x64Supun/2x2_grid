@@ -158,7 +158,7 @@ turns = {
 }
 
 """
-Both lanes may perform left, through, and right movements.
+both lanes may perform left, through, and right movements.
 A vehicle preserves its lane number while crossing the intersection.
 """
 
