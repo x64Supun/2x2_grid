@@ -164,19 +164,17 @@ def build_test_scenario() -> TestScenario:
 
     # vehicle ID, directed edges, lane ID, and distance to the first stop bar (m).
     vehicle_entries = (
-            (0, ("E2S", "E9S", "E4E","E13E"), 0, 200.0),
-            (1, ("E14N", "E5N", "E4E", "E13E"), 0, 450.0),
-            (2, ("E7E", "E10E", "E4E", "E13E"), 0, 120.0),
-            (3, ("E17W", "E23W", "E5N", "E4E", "E13E"), 0, 305.0),
-            (4, ("E1S", "E8E", "E9S", "E4E", "E13E"), 0, 275.0),
-            (5, ("E16S", "E3W", "E9S", "E4E", "E13E"), 0, 85.0),
-            (6, ("E2S", "E9S", "E4E","E13E"), 0, 250.0),
-            (7, ("E15N", "E22E", "E5N", "E4E","E13E"), 0, 105.0),
+            (0, ("E1S", "E11S", "E6S", "E15S"), 0, 305.0),
+            (1, ("E19E", "E15S"), 0, 1000.0),
+            (2, ("E7E", "E6S", "E15S"), 0, 500.0),
+            (3, ("E19E", "E15S"), 0, 1050.0),
+            (4, ("E1S", "E11S", "E6S", "E15S"), 0, 355.0),
+            (5, ("E7E", "E6S", "E15S"), 0, 540.0),
+            (6, ("E1S", "E11S", "E6S", "E15S"), 0, 390.0),
         )
     
     for vehicle_id, edges, lane, distance in vehicle_entries:
         scenario.add_vehicle(Vehicle.from_edges(vehicle_id, edges, lane, distance))
-
     return scenario
 
 

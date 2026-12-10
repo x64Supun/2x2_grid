@@ -245,13 +245,13 @@ def lane_pair_seconds(first: tuple[int, int, int], second: tuple[int, int, int],
 
     if interaction == "no":
         return 0.0
-
+    # changed from max() to abs()
     if interaction == "same_lane_approach":
-        return max(0.0, settings.tau + settings.length_veh / v_r + settings.delta)
+        return abs(settings.tau + settings.length_veh / v_r + settings.delta)
 
     dist_exit, dist_enter = lane_distance(first, second)
 
-    return max(0.0, (dist_exit + settings.length_veh) / v_r - dist_enter / v_s + settings.delta)
+    return abs((dist_exit + settings.length_veh) / v_r - dist_enter / v_s + settings.delta)
 
 
 
