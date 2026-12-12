@@ -1,4 +1,6 @@
 from gurobipy import GRB, Model, quicksum
+from collections import defaultdict
+from dataclasses import dataclass
 from itertools import combinations
 
 
@@ -6,6 +8,7 @@ import impedance
 import settings
 import road
 import gurobipy as gp
+from vehicles import VisitKey, route_visit_keys
 
 """
 what this does:
@@ -28,8 +31,8 @@ return the schedule
 
 
 
-def vehicle_lane_movement(vehicle: dict, intersection_id: str) -> tuple[int, int, int]:
-
+def vehicle_lane_movement(vehicle: dict, intersection_id: VisitKey) -> tuple[int, int, int]:
+    """Return the lane movement for a visit key or an unambiguous intersection ID."""
     movement_id = vehicle["movements"][intersection_id]
     lane_id = vehicle["lanes"][intersection_id]
 
@@ -43,51 +46,81 @@ def vehicle_lane_movement(vehicle: dict, intersection_id: str) -> tuple[int, int
 
 
 
-def validate_vehicle_route(vehicle: dict) -> None:
+@dataclass(frozen=True)
+class _RouteVisit:
+    index: int
+    key: VisitKey
+    intersection_id: str
+    incoming_edge: str
+    lane_movement: tuple[int, int, int]
+
+
+def _vehicle_visits(vehicle: dict) -> list[_RouteVisit]:
     path = vehicle["path"]
-
+    keys = route_visit_keys(path, vehicle.get("visit_keys"))
     incoming_edge = vehicle["incoming_edge"]
+    visits = []
 
-    for index, intersection_id in enumerate(path):
-        movement_id = vehicle["movements"][intersection_id]
-
-        expected_incoming_edge = road.incoming_edge[intersection_id][
-            road.origins[movement_id]
-        ]
-
+    for index, (intersection_id, visit_key) in enumerate(zip(path, keys)):
+        lane_movement = vehicle_lane_movement(vehicle, visit_key)
+        movement_id = lane_movement[0]
+        expected_incoming_edge = road.incoming_edge[intersection_id][road.origins[movement_id]]
         if incoming_edge != expected_incoming_edge:
             raise ValueError(
-                f"Vehicle {vehicle['id']} arrives at {intersection_id} on {incoming_edge}, but movement {movement_id} requires {expected_incoming_edge}.")
-
-        if index < len(path) - 1:
-            next_intersection = path[index + 1]
-            outgoing_edge = impedance.downstream_edge(
-                intersection_id,
-                movement_id,
+                f"Vehicle {vehicle['id']} arrives at {intersection_id} on {incoming_edge}, "
+                f"but movement {movement_id} at visit {visit_key!r} requires {expected_incoming_edge}."
             )
 
+        visits.append(_RouteVisit(index, visit_key, intersection_id, incoming_edge, lane_movement))
+        if index < len(path) - 1:
+            next_intersection = path[index + 1]
+            outgoing_edge = impedance.downstream_edge(intersection_id, movement_id)
             if road.edges[outgoing_edge][1] != next_intersection:
                 raise ValueError(
-                    f"Vehicle {vehicle['id']}: movement {movement_id} at {intersection_id} goes along {outgoing_edge}, not toward {next_intersection}.")
-
+                    f"Vehicle {vehicle['id']}: movement {movement_id} at {visit_key!r} "
+                    f"goes along {outgoing_edge}, not toward {next_intersection}."
+                )
             incoming_edge = outgoing_edge
 
+    return visits
 
+
+def validate_vehicle_route(vehicle: dict) -> None:
+    _vehicle_visits(vehicle)
+
+
+def _visit_label(key: VisitKey) -> str:
+    if isinstance(key, str):
+        return key
+    return f"{key[0]}_visit{key[1]}"
+
+
+def _order_label(visit_i: _RouteVisit, visit_k: _RouteVisit) -> str:
+    if isinstance(visit_i.key, str) and isinstance(visit_k.key, str):
+        return visit_i.intersection_id
+    return f"{_visit_label(visit_i.key)}_{_visit_label(visit_k.key)}"
+
+
+def _vehicle_label(vehicle_id: int, visit_key: VisitKey) -> str:
+    if isinstance(visit_key, str):
+        return f"vehicle {vehicle_id}"
+    return f"vehicle {vehicle_id} (visit {visit_key[1]})"
 
 
 """
 vehicles: a list describing the vehicles being scheduled
-return type = {vehicle_id: {intersection_id: scheduled_arrival_time}}
+return type = {vehicle_id: {visit_key: scheduled_arrival_time}}
 
 vehicle format
 {
 id: vehicle unique id,
-path: remaining intersections in travel order,
-movements: numeric movement at each intersection,
+path: remaining physical intersections in travel order,
+visit_keys: optional keys for those visits in travel order,
+movements: numeric movement at each visit,
 distance_to_next: distance to the next intersection,
 incoming_edge: the edge vehicle is currently in,
 frozen: arrival times that must remain fixed
-lanes: lanes used at each intersection
+lanes: lanes used at each visit
 }
 ex:
 {
@@ -100,77 +133,69 @@ ex:
     "frozen": {}, ex: {"I1": 10.0}
 }
 """
-def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict[tuple[str, int], float]) -> dict[int, dict[str, float]]:
-    # when there are no vehicles to schedule
+def schedule_arrivals(
+    vehicles: list[dict], t_now: float, edge_lane_speeds: dict[tuple[str, int], float]
+) -> dict[int, dict[VisitKey, float]]:
+    """Schedule remaining visits. Unique stops can still use their intersection IDs."""
     if not vehicles:
         return {}
 
-    # route validation
+    visits_by_vehicle = {}
+    visits_by_intersection = {}
     for vehicle in vehicles:
-        validate_vehicle_route(vehicle)
+        vehicle_id = vehicle["id"]
+        visits = _vehicle_visits(vehicle)
+        visits_by_vehicle[vehicle_id] = visits
+        visits_at = defaultdict(list)
+        for visit in visits:
+            visits_at[visit.intersection_id].append(visit)
+        visits_by_intersection[vehicle_id] = visits_at
 
-    # lane changes are not allowed anywhere along a vehicle's path.
-    for vehicle in vehicles:
-        path = vehicle["path"]
-
-        for index in range(len(path) - 1):
-            current_intersection = path[index]
-            next_intersection = path[index + 1]
-
-            current_lane = vehicle["lanes"][current_intersection]
-            next_lane = vehicle["lanes"][next_intersection]
-
-            # when entering vehicles, if the lane assignment is not consistent, this will break
+        # Lane changes are not allowed between scheduled visits.
+        for current_visit, next_visit in zip(visits, visits[1:]):
+            current_lane = current_visit.lane_movement[2]
+            next_lane = next_visit.lane_movement[1]
             if current_lane != next_lane:
-                raise ValueError(f"Vehicle {vehicle['id']} changes from lane {current_lane} to lane {next_lane} between {current_intersection} and {next_intersection}")
+                raise ValueError(
+                    f"Vehicle {vehicle_id} changes from lane {current_lane} to lane {next_lane} "
+                    f"between {current_visit.key} and {next_visit.key}."
+                )
 
-    """
-    when the function is called, these two lines will calculate and store speeds and impedances for this run
-    """
+        valid_keys = {visit.key for visit in visits}
+        for visit_key in vehicle.get("frozen", {}):
+            if visit_key not in valid_keys:
+                raise ValueError(f"Frozen time for visit {visit_key!r} is not in vehicle {vehicle_id}'s visit keys.")
+
     crossing_speeds = impedance.network_lane_movement_speeds(edge_lane_speeds)
     impedances = impedance.update_lane_impedances(edge_lane_speeds)
-    
-
-
-    # create the model
     model = gp.Model("arrival_scheduler")
+    T = {}
+    order = {}  # One binary per pair and first matched visit on a consecutively shared lane.
+    intersection_order = {}
 
-    T = {} # arrival times decision variable ( vehicle_id, intersection_id)
-    order = {}  # Binary variables keyed by vehicle pair and first shared intersection.
-    intersection_order = {}  # References for reporting the order at each intersection.
+    for vehicle_id, visits in visits_by_vehicle.items():
+        for visit in visits:
+            T[vehicle_id, visit.key] = model.addVar(
+                lb=0.0, vtype=GRB.CONTINUOUS, name=f"T_{vehicle_id}_{_visit_label(visit.key)}"
+            )
 
-    # creates arrival times for each vehicle at each intersection as decision variables
     for vehicle in vehicles:
         vehicle_id = vehicle["id"]
-
-        # add arrival times as variables
-        for intersection_id in vehicle["path"]:
-            T[vehicle_id, intersection_id] = model.addVar(lb = 0.0, vtype = GRB.CONTINUOUS, name = f"T_{vehicle_id}_{intersection_id}")
-
-    # arrival time for the next intersection on the path
-    for vehicle in vehicles:
-        vehicle_id = vehicle["id"]
-        next_intersection = vehicle["path"][0]
+        next_visit = visits_by_vehicle[vehicle_id][0]
         frozen_times = vehicle.get("frozen", {})
 
-        if next_intersection not in frozen_times:
-            # calculates earliest arrival times for the next intersection
-
+        # Constraint 1: Earliest arrival at the next intersection.
+        if next_visit.key not in frozen_times:
             """
-            movement_id = vehicle["movements"][next_intersection]
-            incoming_lane = vehicle["lanes"][next_intersection]
+            movement_id, incoming_lane, _outgoing_lane = next_visit.lane_movement
             approach = road.origins[movement_id]
-
-            arrival_delay = settings.arrival_buffer[next_intersection][approach][incoming_lane]
+            arrival_delay = settings.arrival_buffer[next_visit.intersection_id][approach][incoming_lane]
             """
-
-            earliest_arrival = (t_now + vehicle["distance_to_next"] / settings.v_f)
-
-            """
-            constraint 1: earliest arrival to the next intersection
-            """
-            model.addConstr(T[vehicle_id, next_intersection] >= earliest_arrival, name = f"earliest_{vehicle_id}_{next_intersection}")
-
+            earliest_arrival = t_now + vehicle["distance_to_next"] / settings.v_f
+            model.addConstr(
+                T[vehicle_id, next_visit.key] >= earliest_arrival,
+                name=f"earliest_{vehicle_id}_{_visit_label(next_visit.key)}",
+            )
 
         """
         when this is implemented as a rolling optimization,
@@ -178,187 +203,124 @@ def schedule_arrivals(vehicles: list[dict], t_now: float, edge_lane_speeds: dict
         read vehicle's position
         if vehicle_id in freeze_zone:
             if previous_schedule is True:
-                schedule[vehicle_id][intersection_id] = already existing scheduled time
+                schedule[vehicle_id][visit_key] = already existing scheduled time
         """
-        # if an arrival time is frozen, we have to preserve that
-        for intersection_id, fixed_time in frozen_times.items():
-            """
-            constraint 2: if a time is already committed, it is kept as it is
-            """
-            model.addConstr(T[vehicle_id, intersection_id] == fixed_time, name = f"frozen_{vehicle_id}_{intersection_id}")
+        # Constraint 2: Retain the committed arrival time for that visit.
+        for visit_key, fixed_time in frozen_times.items():
+            model.addConstr(
+                T[vehicle_id, visit_key] == fixed_time,
+                name=f"frozen_{vehicle_id}_{_visit_label(visit_key)}",
+            )
 
-
-
-    # travel between consecutive intersections - link propagation
-    for vehicle in vehicles:
-        vehicle_id = vehicle["id"]
-        path = vehicle["path"]
-
-        # visit each consecutive pair of intersections along a vehicle's path
-        for index in range(len(path) - 1):
-            current_intersection = path[index]
-            next_intersection = path[index + 1]
-
-            # identify the movement at the current intersection
-            # use its turn type to select crossing distances
-            lane_movement = vehicle_lane_movement(vehicle, current_intersection)
-            movement_id, incoming_lane, _outgoing_lane = (lane_movement)
-
+    # Constraint 3: Minimum travel time between consecutive stop bars.
+    for vehicle_id, visits in visits_by_vehicle.items():
+        for current_visit, next_visit in zip(visits, visits[1:]):
+            lane_movement = current_visit.lane_movement
+            movement_id, incoming_lane, _outgoing_lane = lane_movement
             junction_distance = road.lane_junction_distance(movement_id, incoming_lane)
-            crossing_speed = crossing_speeds[current_intersection][lane_movement]
+            crossing_speed = crossing_speeds[current_visit.intersection_id][lane_movement]
+            travel_time = junction_distance / crossing_speed + settings.link_m / settings.v_f
+            model.addConstr(
+                T[vehicle_id, next_visit.key] >= T[vehicle_id, current_visit.key] + travel_time,
+                name=f"travel_{vehicle_id}_{_visit_label(current_visit.key)}_{_visit_label(next_visit.key)}",
+            )
 
-            # minimum travel time between two stop bars
-            travel_time = (junction_distance / crossing_speed + settings.link_m / settings.v_f)
-            """
-            constraint 3: link propagation
-            """
-            model.addConstr(T[vehicle_id, next_intersection] >= T[vehicle_id, current_intersection] + travel_time, name=(f"travel_{vehicle_id}_"f"{current_intersection}_{next_intersection}"))
-
-    # examine every distinct pair of vehicles once
     for vehicle_i, vehicle_k in combinations(vehicles, 2):
-
+        vehicle_i_id, vehicle_k_id = vehicle_i["id"], vehicle_k["id"]
+        path_i = visits_by_vehicle[vehicle_i_id]
+        path_k = visits_by_vehicle[vehicle_k_id]
         fixed_order = {}
+        order_start = {}
 
-        # finds intersections that are shared by two vehicles after the firs one
-        shared_intersections = (set(vehicle_i["path"]) & set(vehicle_k["path"]))
-        #print(f"Shared intersections: {vehicle_i['id']} and {vehicle_k['id']}, {sorted(shared_intersections)}")
-
-        # Vehicles on the same incoming edge and physical lane must preserve their order.
-        next_i = vehicle_i["path"][0]
-        next_k = vehicle_k["path"][0]
-
-        same_incoming_edge = (vehicle_i["incoming_edge"] == vehicle_k["incoming_edge"])
-        same_next_intersection = (next_i == next_k)
-        same_incoming_lane = (vehicle_i["lanes"][next_i] == vehicle_k["lanes"][next_k])
-
-        # identifies the leader-follower for a pair of vehicles
-        if (same_incoming_edge and same_next_intersection and same_incoming_lane):
-
-            distance_i = vehicle_i["distance_to_next"]
-            distance_k = vehicle_k["distance_to_next"]
-
-            if abs(distance_i - distance_k) <= settings.length_veh:
-                raise ValueError(f"Vehicles {vehicle_i['id']} and {vehicle_k['id']} are less than one vehicle length apart.")
-
-            # vehicle closer to the next stop bar is the leader
-            if distance_i < distance_k:
-                leader = vehicle_i
-                follower = vehicle_k
-            elif distance_i > distance_k:
-                leader = vehicle_k
-                follower = vehicle_i
-            else:
-                raise ValueError("cannot determine vehicle order. Two vehicles on the same edge have equal distances.")
-
-            leader_id = leader["id"]
-            follower_id = follower["id"]
-            intersection_id = leader["path"][0]
-
-            i_first_value = int(leader_id == vehicle_i["id"])
-
-            for intersection_i, intersection_k in zip(vehicle_i["path"], vehicle_k["path"]):
-                if intersection_i != intersection_k:
-                    break
-                fixed_order[intersection_i] = i_first_value
-            
-            """
-            constraint 4: preserve the same-lane arrival time order
-            """
-            model.addConstr(T[leader_id, intersection_id] <= T[follower_id, intersection_id], name = f"lane_order_{leader_id}_{follower_id}_{intersection_id}")
-
-        # Carry the order only along consecutive links the pair shares in the same lane.
-        order_intersection = {node: node for node in shared_intersections}
-        path_i = vehicle_i["path"]
-        path_k = vehicle_k["path"]
-        links_k = set(zip(path_k, path_k[1:]))
-        for start, end in zip(path_i, path_i[1:]):
-            if (
-                (start, end) in links_k
-                and vehicle_i["lanes"][start] == vehicle_k["lanes"][start]):
-                order_intersection[end] = order_intersection[start] # forwards the same binary to the next intersection
-
-        # Add separation constraints at every intersection shared by this pair.
-        for intersection_id in sorted(shared_intersections):
-            lane_movement_i = vehicle_lane_movement(vehicle_i,intersection_id)
-            lane_movement_k = vehicle_lane_movement(vehicle_k,intersection_id)
-
-            #print(f"At {intersection_id}: vehicle {vehicle_i['id']} uses movement {movement_i} and vehicle {vehicle_k['id']} uses movement {movement_k}")
-
-            time_i = T[vehicle_i["id"], intersection_id]
-            time_k = T[vehicle_k["id"], intersection_id]
-
-            gap_i_k = impedances[intersection_id][lane_movement_i][lane_movement_k]
-            gap_k_i = impedances[intersection_id][lane_movement_k][lane_movement_i]
-
-            if intersection_id in fixed_order:
-                if fixed_order[intersection_id] == 1:
-                    model.addConstr(time_k >= time_i + gap_i_k)
+        # Two different visits to the same intersection can meet different vehicles.
+        for visit_i in path_i:
+            intersection_id = visit_i.intersection_id
+            for visit_k in visits_by_intersection[vehicle_k_id].get(intersection_id, ()):
+                pair = visit_i.index, visit_k.index
+                same_lane = (
+                    visit_i.incoming_edge == visit_k.incoming_edge
+                    and visit_i.lane_movement[1] == visit_k.lane_movement[1]
+                )
+                if same_lane and visit_i.index > 0 and visit_k.index > 0:
+                    # Both came over the same lane from the previous stop bar.
+                    first_pair = order_start[visit_i.index - 1, visit_k.index - 1]
                 else:
-                    model.addConstr(time_i >= time_k + gap_k_i)
-                continue
+                    first_pair = pair
+                order_start[pair] = first_pair
 
-            #print(f"{intersection_id}: vehicle {vehicle_i['id']} before {vehicle_k['id']} (movements {movement_i} -> {movement_k}): {gap_i_k:.6f} s")
-            #print(f"{intersection_id}: vehicle {vehicle_k['id']} before {vehicle_i['id']} (movements {movement_k} -> {movement_i}): {gap_k_i:.6f} s")
+                time_i = T[vehicle_i_id, visit_i.key]
+                time_k = T[vehicle_k_id, visit_k.key]
+                # Constraint 4: Fixed order for vehicles occupying the same lane.
+                if same_lane and visit_i.index == 0 and visit_k.index == 0:
+                    distance_i = vehicle_i["distance_to_next"]
+                    distance_k = vehicle_k["distance_to_next"]
+                    if abs(distance_i - distance_k) <= settings.length_veh:
+                        raise ValueError(
+                            f"Vehicles {vehicle_i_id} and {vehicle_k_id} are less than one vehicle length apart."
+                        )
+                    i_leads = distance_i < distance_k
+                    fixed_order[first_pair] = int(i_leads)
+                    leader_id, follower_id = (vehicle_i_id, vehicle_k_id) if i_leads else (vehicle_k_id, vehicle_i_id)
+                    leader_time, follower_time = (time_i, time_k) if i_leads else (time_k, time_i)
+                    model.addConstr(
+                        leader_time <= follower_time,
+                        name=f"lane_order_{leader_id}_{follower_id}_{_order_label(visit_i, visit_k)}",
+                    )
+                elif same_lane and (visit_i.index == 0 or visit_k.index == 0):
+                    # The vehicle already on the lane leads this future traversal.
+                    fixed_order[first_pair] = int(visit_i.index == 0)
 
-            first_intersection = order_intersection[intersection_id]
-            order_key = (vehicle_i["id"], vehicle_k["id"], first_intersection)
-            if order_key not in order:
-                name = f"order_{vehicle_i['id']}_{vehicle_k['id']}_{first_intersection}"
-                order[order_key] = model.addVar(vtype=GRB.BINARY, name=name)
+                matrix = impedances[intersection_id]
+                gap_i_k = matrix[visit_i.lane_movement][visit_k.lane_movement]
+                gap_k_i = matrix[visit_k.lane_movement][visit_i.lane_movement]
+                i_before_k = time_k >= time_i + gap_i_k
+                k_before_i = time_i >= time_k + gap_k_i
 
-            i_first = order[order_key]
-            intersection_order[vehicle_i["id"], vehicle_k["id"], intersection_id] = i_first
+                if first_pair in fixed_order:
+                    model.addConstr(i_before_k if fixed_order[first_pair] == 1 else k_before_i)
+                    continue
 
-            """
-            constraint 5: for a pair of vehicles, constraints for both candidate crossing orderes are added, so that gurobi can choose the best order
-            """
-            model.addConstr((i_first == 1) >> (time_k >= time_i + gap_i_k), name = f"i_first_{vehicle_i['id']}_{vehicle_k['id']}_{intersection_id}")
-            model.addConstr((i_first == 0) >> (time_i >= time_k + gap_k_i), name = f"k_first_{vehicle_i['id']}_{vehicle_k['id']}_{intersection_id}")
+                order_key = (vehicle_i_id, vehicle_k_id, *first_pair)
+                if order_key not in order:
+                    first_label = _order_label(path_i[first_pair[0]], path_k[first_pair[1]])
+                    order[order_key] = model.addVar(
+                        vtype=GRB.BINARY, name=f"order_{vehicle_i_id}_{vehicle_k_id}_{first_label}"
+                    )
+
+                i_first = order[order_key]
+                intersection_order[(vehicle_i_id, vehicle_k_id, *pair)] = i_first
+
+                # Constraint 5: Separation in either candidate crossing order.
+                label = _order_label(visit_i, visit_k)
+                model.addConstr(
+                    (i_first == 1) >> i_before_k, name=f"i_first_{vehicle_i_id}_{vehicle_k_id}_{label}"
+                )
+                model.addConstr(
+                    (i_first == 0) >> k_before_i, name=f"k_first_{vehicle_i_id}_{vehicle_k_id}_{label}"
+                )
 
     model.setObjective(gp.quicksum(T.values()), GRB.MINIMIZE)
-
     print(f"Total number of binary decision variables created: {len(order)}")
-
     model.optimize()
-
     if model.status != GRB.OPTIMAL:
         raise RuntimeError(f"No optimal solution found. Status: {model.status}")
 
-
-    # prints the binary variables created, their assigned values and what they represent
     print("\nBinary order decisions:")
-
-    for (vehicle_i_id, vehicle_k_id, intersection_id), variable in sorted(intersection_order.items()):
+    for (vehicle_i_id, vehicle_k_id, i_index, k_index), variable in sorted(intersection_order.items()):
+        visit_i = visits_by_vehicle[vehicle_i_id][i_index]
+        visit_k = visits_by_vehicle[vehicle_k_id][k_index]
         value = int(round(variable.X))
+        first = _vehicle_label(vehicle_i_id, visit_i.key)
+        second = _vehicle_label(vehicle_k_id, visit_k.key)
+        if value == 0:
+            first, second = second, first
+        print(f"{variable.VarName} = {value} -> {first} before {second} at {visit_i.intersection_id}")
 
-        if value == 1:
-            first, second = vehicle_i_id, vehicle_k_id
-        else:
-            first, second = vehicle_k_id, vehicle_i_id
+    return {
+        vehicle_id: {visit.key: T[vehicle_id, visit.key].X for visit in visits}
+        for vehicle_id, visits in visits_by_vehicle.items()
+    }
 
-        print(f"{variable.VarName} = {value} -> vehicle {first} before vehicle {second} at {intersection_id}")
-
-    schedule = {}
-
-    for (vehicle_id, intersection_id), variable in T.items():
-        if vehicle_id not in schedule:
-            schedule[vehicle_id] = {}
-
-        schedule[vehicle_id][intersection_id] = variable.X
-
-
-    #print("I1, WT followed by WT: ", impedances["I1"][0][0])
-
-    #print(schedule[3]["I1"] - schedule[0]["I1"])
-    #print(impedances["I1"][0][0])
-
-    return schedule # expected output = schedule[vehicle_id][intersection_id]
-
-
-
-
-
-    
 
 if __name__ == "__main__":
     from dataclasses import asdict
@@ -380,19 +342,18 @@ if __name__ == "__main__":
     first_vehicle = vehicles_by_id[first_id]
     second_vehicle = vehicles_by_id[second_id]
 
-    for intersection_id in first_vehicle["path"]:
-        if intersection_id not in second_vehicle["path"]:
-            continue
+    for first in _vehicle_visits(first_vehicle):
+        for second in _vehicle_visits(second_vehicle):
+            if first.intersection_id != second.intersection_id:
+                continue
 
-        first = vehicle_lane_movement(first_vehicle, intersection_id)
-        second = vehicle_lane_movement(second_vehicle, intersection_id)
+            matrix = impedances[first.intersection_id]
+            gap_first_second = matrix[first.lane_movement][second.lane_movement]
+            gap_second_first = matrix[second.lane_movement][first.lane_movement]
 
-        gap_first_second = impedances[intersection_id][first][second]
-        gap_second_first = impedances[intersection_id][second][first]
-
-        print(f"\nAt {intersection_id}:")
-        print(f"Vehicle {first_id} before {second_id}: {gap_first_second:.3f} s")
-        print(f"Vehicle {second_id} before {first_id}: {gap_second_first:.3f} s")
+            print(f"\nAt {first.intersection_id}:")
+            print(f"{_vehicle_label(first_id, first.key)} before {_vehicle_label(second_id, second.key)}: {gap_first_second:.3f} s")
+            print(f"{_vehicle_label(second_id, second.key)} before {_vehicle_label(first_id, first.key)}: {gap_second_first:.3f} s")
     """
 
     schedule = schedule_arrivals(vehicles=vehicles, t_now=0.0, edge_lane_speeds=edge_lane_speeds)
@@ -400,7 +361,7 @@ if __name__ == "__main__":
     print()
 
     for vehicle_id, arrivals in schedule.items():
-        displayed_arrivals = {intersection_id: round(arrival_time, 2) for intersection_id, arrival_time in arrivals.items()}
+        displayed_arrivals = {visit_key: round(arrival_time, 2) for visit_key, arrival_time in arrivals.items()}
         print(f"vehicle {vehicle_id}: {displayed_arrivals}")
 
     print("\nArrivals by intersection")
@@ -409,14 +370,15 @@ if __name__ == "__main__":
         arrivals_here = []
 
         for vehicle_id, arrivals in schedule.items():
-            if intersection_id in arrivals:
-                arrival_time = arrivals[intersection_id]
-                lane_id = vehicles_by_id[vehicle_id]["lanes"][intersection_id]
-                arrivals_here.append((arrival_time, vehicle_id, lane_id))
+            for visit_key, arrival_time in arrivals.items():
+                physical_intersection = visit_key if isinstance(visit_key, str) else visit_key[0]
+                if physical_intersection == intersection_id:
+                    lane_id = vehicles_by_id[vehicle_id]["lanes"][visit_key]
+                    arrivals_here.append((arrival_time, vehicle_id, lane_id, _vehicle_label(vehicle_id, visit_key)))
 
         print(f"\n{intersection_id}: ")
 
-        for arrival_time, vehicle_id, lane_id in sorted(arrivals_here):
-            print(f"vehicle {vehicle_id}, lane {lane_id}: {arrival_time:.2f} seconds")
+        for arrival_time, _vehicle_id, lane_id, label in sorted(arrivals_here):
+            print(f"{label}, lane {lane_id}: {arrival_time:.2f} seconds")
 
     #print(f"arrivals for vehicle id 0: ", schedule[0])
